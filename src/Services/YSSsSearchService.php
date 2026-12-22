@@ -492,8 +492,7 @@ final class YSSsSearchService {
 	 * @return array<int,array<string,mixed>>
 	 */
 	private static function map_product_rows( array $rows, array $cfg ): array {
-		$symbol = YSSmartSearchDetector::currency_symbol();
-		$items  = [];
+		$items = [];
 		foreach ( $rows as $r ) {
 			$price      = (float) $r['price'];
 			$sale_price = (float) $r['sale_price'];
@@ -501,8 +500,8 @@ final class YSSsSearchService {
 				'title'          => (string) $r['title'],
 				'url'            => YSSmartSearchDetector::product_url( (string) $r['slug'] ),
 				'image'          => ! empty( $cfg['show_image'] ) ? (string) $r['image_url'] : '',
-				'price'          => ! empty( $cfg['show_price'] ) ? $symbol . number_format( $sale_price > 0 && $sale_price < $price ? $sale_price : $price ) : '',
-				'price_original' => ( ! empty( $cfg['show_price'] ) && $sale_price > 0 && $sale_price < $price ) ? $symbol . number_format( $price ) : '',
+				'price'          => ! empty( $cfg['show_price'] ) ? YSSmartSearchDetector::format_price( $sale_price > 0 && $sale_price < $price ? $sale_price : $price ) : '',
+				'price_original' => ( ! empty( $cfg['show_price'] ) && $sale_price > 0 && $sale_price < $price ) ? YSSmartSearchDetector::format_price( $price ) : '',
 				'sku'            => ! empty( $cfg['show_sku'] ) ? (string) $r['sku'] : '',
 			];
 		}
