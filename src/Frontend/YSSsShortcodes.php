@@ -80,7 +80,7 @@ final class YSSsShortcodes {
 			if ( ! YSSsRateLimiter::allow( 'log', 30 ) ) {
 				return;
 			}
-			$result = YSSsSearchService::search( $input['query'] );
+			$result = YSSsSearchService::search( $input['query'], false );
 			YSSsQueryRepository::log_page(
 				$input['query'],
 				$input['raw'],

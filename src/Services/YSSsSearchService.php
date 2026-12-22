@@ -22,10 +22,14 @@ defined( 'ABSPATH' ) || exit;
 final class YSSsSearchService {
 
 	/**
+	 * @param bool $with_prices false＝只要知道有沒有結果的呼叫端，不讀價格。
 	 * @return array<string,mixed> { q, total, products_total, groups: [ {type,label,total,items[]} ], content_types: string[] }
 	 */
-	public static function search( string $q ): array {
+	public static function search( string $q, bool $with_prices = true ): array {
 		$settings = YSSsSettings::all();
+		if ( ! $with_prices ) {
+			$settings['products']['show_price'] = false;
+		}
 		$norm     = YSSsQueryRepository::normalize( $q );
 
 		$groups         = [];
@@ -118,7 +122,7 @@ final class YSSsSearchService {
 			return false;
 		}
 
-		$result = self::search( $norm );
+		$result = self::search( $norm, false );
 		return (int) ( $result['products_total'] ?? 0 ) > 0;
 	}
 
@@ -492,16 +496,16 @@ final class YSSsSearchService {
 	 * @return array<int,array<string,mixed>>
 	 */
 	private static function map_product_rows( array $rows, array $cfg ): array {
-		$items = [];
-		foreach ( $rows as $r ) {
-			$price      = (float) $r['price'];
-			$sale_price = (float) $r['sale_price'];
-			$items[]    = [
+		$rows   = array_values( $rows );
+		$prices = ! empty( $cfg['show_price'] ) ? YSSsProductPrices::texts( $rows ) : [];
+		$items  = [];
+		foreach ( $rows as $i => $r ) {
+			$items[] = [
 				'title'          => (string) $r['title'],
 				'url'            => YSSmartSearchDetector::product_url( (string) $r['slug'] ),
 				'image'          => ! empty( $cfg['show_image'] ) ? (string) $r['image_url'] : '',
-				'price'          => ! empty( $cfg['show_price'] ) ? YSSmartSearchDetector::format_price( $sale_price > 0 && $sale_price < $price ? $sale_price : $price ) : '',
-				'price_original' => ( ! empty( $cfg['show_price'] ) && $sale_price > 0 && $sale_price < $price ) ? YSSmartSearchDetector::format_price( $price ) : '',
+				'price'          => $prices[ $i ][0] ?? '',
+				'price_original' => $prices[ $i ][1] ?? '',
 				'sku'            => ! empty( $cfg['show_sku'] ) ? (string) $r['sku'] : '',
 			];
 		}
