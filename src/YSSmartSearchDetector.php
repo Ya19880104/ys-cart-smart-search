@@ -70,10 +70,14 @@ final class YSSmartSearchDetector {
 
 	/**
 	 * 商品金額文字，與核心商品頁相同：「$」加核心的金額格式（小數位數照商店幣別）。
+	 * 3.0.2 之前的核心，格式器照進位設定捨成整數，商品列表卻是四捨五入；這時照商品列表的寫法。
 	 * 核心沒有這支格式器、或讀不到幣別設定時，退回幣別符號加整數千分位。
 	 */
 	public static function format_price( float $amount ): string {
 		if ( method_exists( '\YangSheep\Ecommerce\Utils\YSPriceHelper', 'format' ) ) {
+			if ( ! method_exists( '\YangSheep\Ecommerce\Utils\YSPriceHelper', 'currency_decimals' ) ) {
+				return '$' . number_format( $amount );
+			}
 			try {
 				return '$' . \YangSheep\Ecommerce\Utils\YSPriceHelper::format( $amount );
 			} catch ( \Throwable $e ) {

@@ -10,7 +10,8 @@ declare(strict_types=1);
  * Usage: php tests/support/catalog-price-probe.php <batch> <operation> [count]
  *   <batch>:     ready | before-3.0 | error | throws
  *   <operation>: dropdown | page | hide-price | match
- *   [count]:     repeat the first product this many times under different IDs (page only)
+ *   [count]:     repeat the first product this many times under different IDs (page only),
+ *                or a named product set: kits | no-sale
  */
 
 namespace YangSheep\Ecommerce\Utils {
@@ -19,6 +20,11 @@ namespace YangSheep\Ecommerce\Utils {
         public static function format(mixed $amount): string
         {
             return number_format((float) $amount);
+        }
+
+        public static function currency_decimals(string $currency): int
+        {
+            return 0;
         }
     }
 }
@@ -88,7 +94,17 @@ namespace {
         10 => [['1000.00', null], $core('$1,000', 0.0)],                                       // discounted to zero
         11 => [['100.00', '120.00'], $core('$120')],                                           // sale price above the regular price
     ];
-    if (isset($argv[3])) {
+    if ('kits' === ($argv[3] ?? '')) {
+        // Combo products have no price of their own: the core answers the combo price, or nothing when the combo is off.
+        $products = [
+            1 => [[null, null], $core('$380', null, null, 'kit')],                             // every item is fixed
+            2 => [[null, null], $core('$380 起', null, null, 'kit')],                          // the shopper picks options or extras
+            3 => [[null, null], $core('', null, null, 'kit')],                                 // combo switched off
+            4 => [['500.00', '400.00'], $core('$400')],                                        // regular product that is also sold in a set
+        ];
+    } elseif ('no-sale' === ($argv[3] ?? '')) {
+        $products = [1 => [['99.50', null], $core('$99')], 2 => [['99.50', '0.00'], $core('$99')]];
+    } elseif (isset($argv[3])) {
         $products = array_combine(range(1, (int) $argv[3]), array_fill(0, (int) $argv[3], $products[1]));
     }
     $GLOBALS['ysss_probe_products'] = $products;

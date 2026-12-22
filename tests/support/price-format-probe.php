@@ -8,7 +8,7 @@ declare(strict_types=1);
  * other suites, which cover a site whose core has no price formatter.
  *
  * Usage: php tests/support/price-format-probe.php <core> <currency> [hide-price]
- *   <core>: ready | no-class | no-method | throws
+ *   <core>: ready | before-3.0.2 | no-class | no-method | throws
  */
 
 namespace YangSheep\Ecommerce\Settings {
@@ -30,7 +30,21 @@ namespace YangSheep\Ecommerce\Utils {
             public static function format(mixed $amount): string
             {
                 ++$GLOBALS['ysss_probe_formatted'];
-                return number_format((float) $amount, 'TWD' === $GLOBALS['argv'][2] ? 0 : 2);
+                return number_format((float) $amount, self::currency_decimals($GLOBALS['argv'][2]));
+            }
+
+            public static function currency_decimals(string $currency): int
+            {
+                return 'TWD' === $currency ? 0 : 2;
+            }
+        }
+    } elseif ('before-3.0.2' === $argv[1]) {
+        // Whole numbers only, and the rounding setting of the store (down by default) decides which one.
+        final class YSPriceHelper
+        {
+            public static function format(float|int $amount): string
+            {
+                return number_format((int) floor((float) $amount));
             }
         }
     } elseif ('no-method' === $argv[1]) {
@@ -43,6 +57,11 @@ namespace YangSheep\Ecommerce\Utils {
             public static function format(mixed $amount): string
             {
                 throw new \RuntimeException('settings table is unavailable');
+            }
+
+            public static function currency_decimals(string $currency): int
+            {
+                return 0;
             }
         }
     }

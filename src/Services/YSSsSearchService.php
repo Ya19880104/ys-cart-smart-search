@@ -22,13 +22,14 @@ defined( 'ABSPATH' ) || exit;
 final class YSSsSearchService {
 
 	/**
-	 * @param bool $with_prices false＝只要知道有沒有結果的呼叫端，不讀價格。
+	 * @param bool $with_prices false＝只要知道有沒有結果的呼叫端，不讀價格，也不算分類的商品數。
 	 * @return array<string,mixed> { q, total, products_total, groups: [ {type,label,total,items[]} ], content_types: string[] }
 	 */
 	public static function search( string $q, bool $with_prices = true ): array {
 		$settings = YSSsSettings::all();
 		if ( ! $with_prices ) {
-			$settings['products']['show_price'] = false;
+			$settings['products']['show_price']   = false;
+			$settings['categories']['show_count'] = false;
 		}
 		$norm     = YSSsQueryRepository::normalize( $q );
 

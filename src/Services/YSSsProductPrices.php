@@ -82,7 +82,9 @@ final class YSSsProductPrices {
 		if ( '' === $text ) {
 			return [ $original, '' ]; // 0 元商品：核心的價格文字是空的，商品列表寫 0 元。
 		}
-		$lower = (float) ( $estimated ?? $row['sale_price'] ) < $regular;
+		// 沒有特價也沒有折扣就沒有劃線價；折到 0 元仍然算折扣。
+		$sale  = (float) $row['sale_price'];
+		$lower = null === $estimated ? $sale > 0 && $sale < $regular : (float) $estimated < $regular;
 		return [ $text, $lower && $text !== $original ? $original : '' ];
 	}
 

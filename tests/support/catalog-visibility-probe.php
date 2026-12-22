@@ -10,7 +10,7 @@ declare(strict_types=1);
  *
  * Usage: php tests/support/catalog-visibility-probe.php <core> <operation> [products]
  *   <core>:      ready | category-rule-only | without-listing
- *   <operation>: dropdown | page | match | categories | categories-page
+ *   <operation>: dropdown | page | match | categories | categories-page | categories-match
  *   [products]:  "unlisted" leaves only the products the storefront does not list
  */
 
@@ -114,8 +114,8 @@ namespace {
         return $rows;
     };
 
-    if ('match' === $argv[2]) {
-        $result = ['match' => YSSsSearchService::has_product_match('nova')];
+    if (str_ends_with($argv[2], 'match')) {
+        $result = ['match' => YSSsSearchService::has_product_match('nova'), 'count_queries' => $count_queries];
     } elseif ($categories) {
         $found = 'categories-page' === $argv[2] ? YSSsSearchService::search_page('nova') : YSSsSearchService::search('nova');
         $result = [

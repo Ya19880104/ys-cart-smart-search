@@ -51,6 +51,18 @@ ysss_test('dropdown and results page show the same prices as the product list', 
     }
 });
 
+ysss_test('combo products show the combo price of the core and never zero', static function (): void {
+    foreach (['dropdown', 'page'] as $operation) {
+        $result = ysss_catalog_price_probe('ready', $operation, 'kits');
+        ysss_assert_same([['$380', ''], ['$380 起', ''], ['', ''], ['$400', '$500']], $result['prices'], $operation);
+        ysss_assert_same([4], $result['batches'], "{$operation} catalog reads");
+    }
+});
+
+ysss_test('a product without a sale price never shows a struck-through price', static function (): void {
+    ysss_assert_same([['$99', ''], ['$99', '']], ysss_catalog_price_probe('ready', 'dropdown', 'no-sale')['prices']);
+});
+
 ysss_test('a full results page asks the core catalog in batches of fifty', static function (): void {
     $result = ysss_catalog_price_probe('ready', 'page', '60');
     ysss_assert_same([50, 10], $result['batches']);

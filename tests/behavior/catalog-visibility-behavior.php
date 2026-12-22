@@ -63,6 +63,10 @@ ysss_test('the category group leaves out hidden categories and counts only liste
     }
 });
 
+ysss_test('checking whether a popular term still has products does not count categories', static function (): void {
+    ysss_assert_same([], ysss_catalog_visibility_probe('ready', 'categories-match')['count_queries']);
+});
+
 ysss_test('the category group follows each core rule only when the core has it', static function (): void {
     $all = ['Nova' => 3, 'Nova hidden' => 1, 'Nova coming soon' => 1];
     foreach (['categories', 'categories-page'] as $operation) {

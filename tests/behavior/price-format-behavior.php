@@ -52,6 +52,15 @@ ysss_test('a core without the amount format keeps the previous price text', stat
     }
 });
 
+ysss_test('a core that formats whole numbers only keeps the rounding of its own product list', static function (): void {
+    foreach (['TWD', 'USD'] as $currency) {
+        $result = ysss_price_probe('before-3.0.2', $currency);
+        $expected = [['$926', '$1,026'], ['$30', '']];
+        ysss_assert_same($expected, $result['dropdown'], "{$currency} dropdown");
+        ysss_assert_same($expected, $result['page'], "{$currency} results page");
+    }
+});
+
 ysss_test('hidden prices stay empty and are not formatted', static function (): void {
     $result = ysss_price_probe('ready', 'TWD', 'hide-price');
     ysss_assert_same([['', ''], ['', '']], $result['dropdown']);
