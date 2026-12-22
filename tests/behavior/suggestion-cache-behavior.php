@@ -110,6 +110,7 @@ ysss_test('cached suggestions pass through the final raw-input filter', static f
     $unsafe = [
         'count' => 2,
         'recent_enabled' => true,
+        'products_checked' => true,
         'items' => [
             ['term' => '{{7*7}}', 'source' => 'auto'],
             ['term' => 'utm_source=bot', 'source' => 'auto'],
@@ -140,47 +141,89 @@ ysss_test('external suggestion filter cannot reintroduce blocked output', static
     ], $payload['items'] ?? null);
 });
 
-ysss_test('automatic suggestions require a current published product match even from cache or filters', static function (): void {
-    ysss_suggest_reset();
+/**
+ * Answer product queries only for terms containing one word, and record every product query.
+ *
+ * @param list<array<string,mixed>> $rows
+ */
+function ysss_suggest_products_for(string $word, array $rows): void
+{
+    $GLOBALS['ysss_suggest_product_queries'] = [];
     $authorityHandler = $GLOBALS['wpdb']->getResultsHandler;
     $GLOBALS['wpdb']->getResultsHandler = static function (
         string $sql,
         mixed $output,
         YSSsFakeWpdb $database
-    ) use ($authorityHandler): array {
+    ) use ($authorityHandler, $word, $rows): array {
         if (str_contains($sql, 'FROM wp_ys_ec_products')) {
-            if (!str_contains($sql, 'live-product')) {
-                return [];
-            }
-            return [[
-                'id' => 72,
-                'title' => 'Live Product',
-                'slug' => 'live-product',
-                'sku' => 'LIVE-72',
-                'price' => '1200',
-                'sale_price' => '0',
-                'image_url' => '',
-            ]];
+            $sql = trim((string) preg_replace('/\s+/', ' ', $sql));
+            $GLOBALS['ysss_suggest_product_queries'][] = $sql;
+            $limit = preg_match('/ LIMIT (\d+)$/', $sql, $match) ? (int) $match[1] : null;
+            return str_contains($sql, $word) ? array_slice($rows, 0, $limit) : [];
         }
-        return null === $authorityHandler ? [] : $authorityHandler($sql, $output, $database);
+        return $authorityHandler($sql, $output, $database);
     };
+}
+
+/** @return array<string,mixed> */
+function ysss_suggest_product_row(int $id, string $title): array
+{
+    return ['id' => $id, 'title' => $title, 'slug' => "product-{$id}", 'sku' => "SKU-{$id}", 'price' => '1200', 'sale_price' => '0', 'image_url' => ''];
+}
+
+ysss_test('automatic suggestions require a published product match and the check is stored for reuse', static function (): void {
+    ysss_suggest_reset();
+    ysss_suggest_products_for('live-product', [ysss_suggest_product_row(72, 'Live Product')]);
     YSSsWpFake::$options['ys_ss_suggest_cache_generation'] = '1';
-    YSSsWpFake::$transients['ys_ss_suggest_cache_v1'] = [
-        'count' => 3,
+    add_filter('ys_ss_suggestions', static fn(array $items): array => [
+        ['term' => 'stale-product', 'source' => 'auto'],
+        ['term' => 'live-product', 'source' => 'auto'],
+        ['term' => 'manual-curated', 'source' => 'manual'],
+    ]);
+    $expected = [
+        'count' => 8,
         'recent_enabled' => true,
         'items' => [
-            ['term' => 'stale-product', 'source' => 'auto'],
             ['term' => 'live-product', 'source' => 'auto'],
             ['term' => 'manual-curated', 'source' => 'manual'],
         ],
     ];
-    $payload = YSSsSuggestService::suggestions();
-    ysss_assert_same([
-        ['term' => 'live-product', 'source' => 'auto'],
-        ['term' => 'manual-curated', 'source' => 'manual'],
-    ], $payload['items'] ?? null);
-    ysss_assert_true(YSSsSearchService::has_product_match('live-product'));
-    ysss_assert_false(YSSsSearchService::has_product_match('stale-product'));
+
+    ysss_assert_same($expected, YSSsSuggestService::suggestions(), 'first visitor');
+    ysss_assert_same(2, count($GLOBALS['ysss_suggest_product_queries']), 'One product query per automatic term');
+    ysss_assert_same([['key' => 'ys_ss_suggest_cache_v1', 'expiration' => 600]], array_map(
+        static fn(array $set): array => ['key' => $set['key'], 'expiration' => $set['expiration']],
+        YSSsWpFake::$transientSets
+    ));
+
+    ysss_assert_same($expected, YSSsSuggestService::suggestions(), 'second visitor');
+    ysss_assert_same(2, count($GLOBALS['ysss_suggest_product_queries']), 'The stored check was not reused');
+    ysss_assert_same(1, count(YSSsWpFake::$transientSets), 'Reusing the check extended its lifetime');
+});
+
+ysss_test('suggestions cached before the product check was stored are rebuilt once', static function (): void {
+    ysss_suggest_reset();
+    ysss_suggest_products_for('live-product', [ysss_suggest_product_row(72, 'Live Product')]);
+    YSSsWpFake::$options['ys_ss_suggest_cache_generation'] = '1';
+    YSSsWpFake::$transients['ys_ss_suggest_cache_v1'] = [
+        'count' => 1,
+        'recent_enabled' => true,
+        'items' => [['term' => 'stale-product', 'source' => 'auto']],
+    ];
+    add_filter('ys_ss_suggestions', static fn(array $items): array => [['term' => 'live-product', 'source' => 'auto']]);
+
+    foreach (['first visitor', 'second visitor'] as $visitor) {
+        ysss_assert_same([['term' => 'live-product', 'source' => 'auto']], YSSsSuggestService::suggestions()['items'], $visitor);
+        ysss_assert_same(1, count($GLOBALS['ysss_suggest_product_queries']), $visitor);
+    }
+});
+
+ysss_test('a product without a visible title does not decide the popular-term check alone', static function (): void {
+    ysss_suggest_reset();
+    ysss_suggest_products_for('nova', [ysss_suggest_product_row(1, ' '), ysss_suggest_product_row(2, 'Nova')]);
+    ysss_assert_true(YSSsSearchService::has_product_match('nova'));
+    ysss_suggest_products_for('nova', [ysss_suggest_product_row(1, ' ')]);
+    ysss_assert_false(YSSsSearchService::has_product_match('nova'));
 });
 
 ysss_test('automatic suggestions use the complete contextual filter-final search result', static function (): void {
@@ -196,15 +239,7 @@ ysss_test('automatic suggestions use the complete contextual filter-final search
         YSSsFakeWpdb $database
     ) use ($authorityHandler): array {
         if (str_contains($sql, 'FROM wp_ys_ec_products')) {
-            return [[
-                'id' => 71,
-                'title' => 'Visible Product',
-                'slug' => 'visible-product',
-                'sku' => 'VISIBLE-71',
-                'price' => '1200',
-                'sale_price' => '990',
-                'image_url' => '',
-            ]];
+            return [ysss_suggest_product_row(71, 'Visible Product')];
         }
         if (str_contains($sql, 'FROM wp_ys_ec_categories')) {
             return [[
@@ -215,12 +250,7 @@ ysss_test('automatic suggestions use the complete contextual filter-final search
         }
         return null === $authorityHandler ? [] : $authorityHandler($sql, $output, $database);
     };
-    YSSsWpFake::$options['ys_ss_suggest_cache_generation'] = '1';
-    YSSsWpFake::$transients['ys_ss_suggest_cache_v1'] = [
-        'count' => 1,
-        'recent_enabled' => true,
-        'items' => [['term' => 'bundle', 'source' => 'auto']],
-    ];
+    add_filter('ys_ss_suggestions', static fn(array $items): array => [['term' => 'bundle', 'source' => 'auto']]);
     add_filter('ys_ss_result_groups', static function (array $groups): array {
         $types = array_column($groups, 'type');
         if (!in_array('categories', $types, true)) {
@@ -245,6 +275,7 @@ ysss_test('suggest count zero stays disabled for cached candidates', static func
     YSSsWpFake::$transients['ys_ss_suggest_cache_v1'] = [
         'count' => 0,
         'recent_enabled' => true,
+        'products_checked' => true,
         'items' => [['term' => 'nova', 'source' => 'auto']],
     ];
     $payload = YSSsSuggestService::suggestions();
@@ -294,6 +325,7 @@ ysss_test('uncached cache authority closes stale generation and notoptions ABA a
         YSSsWpFake::$transients['ys_ss_suggest_cache_v' . $captured] = [
             'count' => 1,
             'recent_enabled' => true,
+            'products_checked' => true,
             'items' => [['term' => 'cached-' . $label, 'source' => 'manual']],
         ];
         $rows = [[
@@ -390,6 +422,7 @@ ysss_test('in-process invalidation prevents a late writer from publishing its ca
     YSSsWpFake::$transients['ys_ss_suggest_cache_v' . $current] = [
         'count' => 1,
         'recent_enabled' => true,
+        'products_checked' => true,
         'items' => [['term' => 'fresh-current', 'source' => 'manual']],
     ];
     $currentPayload = YSSsSuggestService::suggestions();
@@ -524,6 +557,7 @@ ysss_test('failed marker authority cannot promote an interleaved stale payload i
             YSSsWpFake::$transients['ys_ss_suggest_cache_v' . $candidate] = [
                 'count' => 1,
                 'recent_enabled' => true,
+                'products_checked' => true,
                 'items' => [['term' => 'interleaved-stale', 'source' => 'manual']],
             ];
         }
@@ -577,11 +611,13 @@ ysss_test('tombstoned reader heals once without reading the stale key and resume
     YSSsWpFake::$transients['ys_ss_suggest_cache_v' . $old] = [
         'count' => 1,
         'recent_enabled' => true,
+        'products_checked' => true,
         'items' => [['term' => 'late-stale', 'source' => 'manual']],
     ];
     YSSsWpFake::$transients['ys_ss_suggest_cache_vhealed'] = [
         'count' => 1,
         'recent_enabled' => true,
+        'products_checked' => true,
         'items' => [['term' => 'healed-current', 'source' => 'manual']],
     ];
     YSSsWpFake::$updateOptionHandler = static function (string $key, mixed $value, mixed $autoload): bool {
@@ -605,6 +641,7 @@ ysss_test('tombstoned reader with failed healing computes fresh without transien
     YSSsWpFake::$transients['ys_ss_suggest_cache_v' . $old] = [
         'count' => 1,
         'recent_enabled' => true,
+        'products_checked' => true,
         'items' => [['term' => 'late-stale', 'source' => 'manual']],
     ];
     YSSsWpFake::$updateOptionHandler = static fn(string $key, mixed $value, mixed $autoload): bool => false;
@@ -675,6 +712,7 @@ ysss_test('cached hit is discarded when its generation becomes tombstoned during
             return [
                 'count' => 1,
                 'recent_enabled' => true,
+                'products_checked' => true,
                 'items' => [['term' => 'stale-hit', 'source' => 'manual']],
             ];
         }
@@ -698,6 +736,7 @@ ysss_test('cached hit is discarded when generation changes during transient read
             return [
                 'count' => 1,
                 'recent_enabled' => true,
+                'products_checked' => true,
                 'items' => [['term' => 'stale-generation-hit', 'source' => 'manual']],
             ];
         }
@@ -722,6 +761,7 @@ ysss_test('heal refuses a newly tombstoned generation without reading or writing
     YSSsWpFake::$transients['ys_ss_suggest_cache_v' . $new] = [
         'count' => 1,
         'recent_enabled' => true,
+        'products_checked' => true,
         'items' => [['term' => 'new-but-tombstoned', 'source' => 'manual']],
     ];
     YSSsWpFake::$updateOptionHandler = static function (string $key, mixed $value, mixed $autoload) use ($new, $newMarker): bool {
@@ -746,6 +786,7 @@ ysss_test('malformed stored generation is non-cacheable and never falls back to 
     YSSsWpFake::$transients['ys_ss_suggest_cache_v1'] = [
         'count' => 1,
         'recent_enabled' => true,
+        'products_checked' => true,
         'items' => [['term' => 'historical-v1', 'source' => 'manual']],
     ];
     $GLOBALS['wpdb']->columnSets = [[], []];
@@ -764,6 +805,7 @@ ysss_test('non-string scalar generation aliases never activate historical v1 cac
         YSSsWpFake::$transients['ys_ss_suggest_cache_v1'] = [
             'count' => 1,
             'recent_enabled' => true,
+            'products_checked' => true,
             'items' => [['term' => 'scalar-alias-stale', 'source' => 'manual']],
         ];
         $GLOBALS['wpdb']->columnSets = [[], []];

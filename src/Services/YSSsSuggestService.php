@@ -57,8 +57,9 @@ final class YSSsSuggestService {
 			// Invalidation writes the tombstone before rotating. Revalidate after the read from
 			// one uncached DB snapshot so request-local option/notoptions cache cannot admit ABA.
 			if ( self::generation_is_current( $generation ) ) {
-				if ( is_array( $cached ) && isset( $cached['items'] ) ) {
-					return self::finalize_payload( $cached );
+				// 有 products_checked 的快取，裡面的自動字存進去之前都查過商品，這裡不再查；沒有的是舊版留下的，重新整理一次。
+				if ( is_array( $cached ) && isset( $cached['items'] ) && ! empty( $cached['products_checked'] ) ) {
+					return self::finalize_payload( $cached, false );
 				}
 			} else {
 				$cache_allowed = false;
@@ -111,10 +112,10 @@ final class YSSsSuggestService {
 			'count'          => $count,
 			'recent_enabled' => ! empty( $settings['recent_enabled'] ),
 			'items'          => $items,
-		] );
+		], true );
 
 		if ( $cache_allowed && self::generation_is_current( $generation ) ) {
-			set_transient( $cache_key, $payload, self::CACHE_TTL );
+			set_transient( $cache_key, $payload + [ 'products_checked' => true ], self::CACHE_TTL );
 			// The uncached pre-write snapshot is the publication boundary. A second uncached
 			// snapshot removes a late key if invalidation overlapped set_transient().
 			if ( ! self::generation_is_current( $generation ) ) {
@@ -339,9 +340,10 @@ final class YSSsSuggestService {
 
 	/**
 	 * @param array<string,mixed> $payload
+	 * @param bool                $check_products 自動字要不要查還有沒有商品；快取裡的已經查過。
 	 * @return array{count:int,recent_enabled:bool,items:array<int,array{term:string,source:string}>}
 	 */
-	private static function finalize_payload( array $payload ): array {
+	private static function finalize_payload( array $payload, bool $check_products ): array {
 		$count = max( 0, min( 20, (int) ( $payload['count'] ?? 0 ) ) );
 		if ( 0 === $count ) {
 			return [
@@ -364,7 +366,7 @@ final class YSSsSuggestService {
 			$is_manual = 'manual' === $source;
 			if ( $input['blocked'] || '' === $norm || isset( $seen[ $norm ] )
 				|| ( ! $is_manual && ( ! YSSsAnalyticsAdmission::should_record( $term, 1 )
-					|| ! YSSsSearchService::has_product_match( $input['query'] ) ) ) ) {
+					|| ( $check_products && ! YSSsSearchService::has_product_match( $input['query'] ) ) ) ) ) {
 				continue;
 			}
 			$seen[ $norm ] = true;

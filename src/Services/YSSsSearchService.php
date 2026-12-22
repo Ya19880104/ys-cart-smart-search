@@ -21,6 +21,9 @@ defined( 'ABSPATH' ) || exit;
 
 final class YSSsSearchService {
 
+	/** @var array<string,list<int>> 這次請求已查過的「連同分類一起隱藏的商品」，依資料表前綴分開。 */
+	private static array $hidden_product_ids = [];
+
 	/**
 	 * @param bool $with_prices false＝只要知道有沒有結果的呼叫端，不讀價格，也不算分類的商品數。
 	 * @return array<string,mixed> { q, total, products_total, groups: [ {type,label,total,items[]} ], content_types: string[] }
@@ -114,13 +117,31 @@ final class YSSsSearchService {
 	/**
 	 * Whether the term currently has at least one filter-final visible product.
 	 *
-	 * Automatic suggestions call this bounded product query at their final output boundary so
-	 * historical rows, stale cache, or filters cannot display a zero-product automatic term.
+	 * Automatic suggestions call this while rebuilding their cache so historical rows or filters
+	 * cannot display a zero-product automatic term. The first product found settles it; only when
+	 * another plugin filters the result groups does the term need the complete search result.
 	 */
 	public static function has_product_match( string $q ): bool {
 		$norm = YSSsQueryRepository::normalize( $q );
 		if ( '' === $norm ) {
 			return false;
+		}
+
+		if ( ! has_filter( 'ys_ss_result_groups' ) ) {
+			global $wpdb;
+			[ $from, $where, $where_args ] = self::build_products_where( $norm, YSSsSettings::all()['products'] );
+			$rows = $wpdb->get_results( $wpdb->prepare(
+				"SELECT p.title, p.slug FROM {$from} WHERE {$where} LIMIT 1", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				$where_args
+			), ARRAY_A ) ?: [];
+			if ( ! $rows ) {
+				return false;
+			}
+			$group = [ 'type' => 'products', 'items' => self::map_product_rows( $rows, [] ) ];
+			if ( self::normalize_filter_final_product_groups( [ $group ] ) ) {
+				return true;
+			}
+			// 找到的這一筆沒有名稱、不會列出來，看完整的搜尋結果才算數。
 		}
 
 		$result = self::search( $norm, false );
@@ -368,10 +389,9 @@ final class YSSsSearchService {
 	private static function products_page_meta( string $q, array $cfg, int $per_page, int $requested_page ): array {
 		global $wpdb;
 
-		$table = $wpdb->prefix . 'ys_ec_products';
-		[ $where, $where_args ] = self::build_products_where( $q, $cfg );
+		[ $from, $where, $where_args ] = self::build_products_where( $q, $cfg );
 		$total_count = max( 0, (int) $wpdb->get_var( $wpdb->prepare(
-			"SELECT COUNT(*) FROM {$table} WHERE status = 'publish' AND {$where}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			"SELECT COUNT(*) FROM {$from} WHERE {$where}", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			$where_args
 		) ) );
 		$total_pages = min( 100, max( 1, (int) ceil( $total_count / max( 1, $per_page ) ) ) );
@@ -435,7 +455,7 @@ final class YSSsSearchService {
 	}
 
 	/**
-	 * 組裝商品查詢的 WHERE / ORDER（dropdown 與結果頁共用）。
+	 * 組裝商品查詢的 FROM / WHERE / ORDER（dropdown、結果頁與熱門字檢查共用）。商品表的別名是 p。
 	 *
 	 * 比對策略：title/sku/slug 以 LIKE '%q%' 子字串比對（與核心 YSCatalogService 一致）。
 	 * 刻意「不」用 FULLTEXT —— 面向中文(CJK)商品：MySQL FULLTEXT 預設 parser 不斷中文詞，
@@ -443,7 +463,7 @@ final class YSSsSearchService {
 	 * 表本身亦無 FULLTEXT 索引。若日後要做索引級全文檢索，應在「核心」以 ngram FULLTEXT 統一改造。
 	 *
 	 * @param array<string,mixed> $cfg
-	 * @return array{0:string,1:array<int,mixed>,2:string,3:array<int,mixed>,4:bool} [where, where_args, order, order_args, search_name]
+	 * @return array{0:string,1:string,2:array<int,mixed>,3:string,4:array<int,mixed>} [from, where, where_args, order, order_args]
 	 */
 	private static function build_products_where( string $q, array $cfg ): array {
 		global $wpdb;
@@ -460,60 +480,104 @@ final class YSSsSearchService {
 
 		$field_clauses = [];
 		$field_args    = [];
-		if ( $search_name )                      { $field_clauses[] = 'title LIKE %s'; $field_args[] = $like; }
-		if ( in_array( 'sku', $fields, true ) )  { $field_clauses[] = 'sku LIKE %s';   $field_args[] = $like; }
-		if ( in_array( 'slug', $fields, true ) ) { $field_clauses[] = 'slug LIKE %s';  $field_args[] = $like; }
+		if ( $search_name )                      { $field_clauses[] = 'p.title LIKE %s'; $field_args[] = $like; }
+		if ( in_array( 'sku', $fields, true ) )  { $field_clauses[] = 'p.sku LIKE %s';   $field_args[] = $like; }
+		if ( in_array( 'slug', $fields, true ) ) { $field_clauses[] = 'p.slug LIKE %s';  $field_args[] = $like; }
 
 		// A+B：排除＝核心 excluded_slugs + excluded_ids（與核心一致）＋本外掛自有排除清單。
 		[ $excl_slugs, $excl_ids ] = self::collect_exclusions( $cfg );
 
-		$where      = '( ' . implode( ' OR ', $field_clauses ) . ' )';
+		$where      = "p.status = 'publish' AND ( " . implode( ' OR ', $field_clauses ) . ' )';
 		$where_args = $field_args;
 		if ( $excl_slugs ) {
-			$where     .= ' AND slug NOT IN (' . implode( ',', array_fill( 0, count( $excl_slugs ), '%s' ) ) . ')';
+			$where     .= ' AND p.slug NOT IN (' . implode( ',', array_fill( 0, count( $excl_slugs ), '%s' ) ) . ')';
 			$where_args = array_merge( $where_args, $excl_slugs );
 		}
 		if ( $excl_ids ) {
-			$where     .= ' AND id NOT IN (' . implode( ',', array_fill( 0, count( $excl_ids ), '%d' ) ) . ')';
+			$where     .= ' AND p.id NOT IN (' . implode( ',', array_fill( 0, count( $excl_ids ), '%d' ) ) . ')';
 			$where_args = array_merge( $where_args, array_map( 'intval', $excl_ids ) );
 		}
 
-		[ $listing, $listing_args ] = self::listing_condition( 'id' );
-		$where                     .= $listing;
-		$where_args                 = array_merge( $where_args, $listing_args );
+		$from    = $wpdb->prefix . 'ys_ec_products p';
+		$listing = self::listing_parts();
+		if ( $listing ) {
+			$from      .= ' ' . $listing['join'];
+			$where     .= ' AND ' . $listing['where'];
+			$where_args = array_merge( $where_args, $listing['values'] );
+		}
 
 		// 相關性：含「名稱」欄位時用標題前綴(0) > 標題含(1) > 其他(2)；否則 id DESC。
-		$order      = 'id DESC';
+		$order      = 'p.id DESC';
 		$order_args = [];
 		if ( $search_name ) {
-			$order      = 'CASE WHEN title LIKE %s THEN 0 WHEN title LIKE %s THEN 1 ELSE 2 END, id DESC';
+			$order      = 'CASE WHEN p.title LIKE %s THEN 0 WHEN p.title LIKE %s THEN 1 ELSE 2 END, p.id DESC';
 			$order_args = [ $pref, $like ];
 		}
 
-		return [ $where, $where_args, $order, $order_args, $search_name ];
+		return [ $from, $where, $where_args, $order, $order_args ];
 	}
 
 	/**
 	 * 只列出 YS CART 商品列表會列出的商品：還沒到上架時間、已過下架時間，或跟著分類一起隱藏的商品不出現在搜尋。
-	 * 判斷直接用核心商品列表那一支；核心沒有這支時不加條件。
+	 * 判斷直接用核心商品列表那一支，條件都寫在商品表的別名 p 上；核心沒有這支時不加條件。
 	 *
-	 * @param string $column 查詢裡放商品 ID 的欄位。
-	 * @return array{0:string,1:array<int,mixed>} [接在 WHERE 後面的條件, 條件的值]
+	 * 商品多的時候，這些條件照原樣接上去會讓 MySQL 或 MariaDB 改用慢好幾倍的查法，所以寫法換過、意思不變：
+	 * 跟著分類一起隱藏的商品先查成編號清單；整組條件放在 CASE 裡，資料庫就不會為了上架時間改走別的索引。
+	 *
+	 * @return array{join:string,where:string,values:array<int,mixed>}|null
 	 */
-	private static function listing_condition( string $column ): array {
+	private static function listing_parts(): ?array {
 		if ( ! method_exists( '\YangSheep\Ecommerce\Models\YSProduct', 'frontend_catalog_parts' ) ) {
-			return [ '', [] ];
+			return null;
 		}
 
-		global $wpdb;
 		$parts = \YangSheep\Ecommerce\Models\YSProduct::frontend_catalog_parts(
 			[ 'status' => 'publish', 'visibility' => 'frontend' ],
 			[ 'status' => 'unscoped' ]
 		);
+		$where    = $parts['where'];
+		$category = '\YangSheep\Ecommerce\Models\YSCategory';
+		$browsing = method_exists( $category, 'browsable_product_sql' ) && method_exists( $category, 'product_hiding_sql' )
+			? $category::browsable_product_sql( 'p' )
+			: '';
+		$position = str_contains( $browsing, '%' ) ? false : array_search( $browsing, $where, true );
+		$hidden   = false === $position ? null : self::hidden_product_ids( $browsing );
+		if ( null !== $hidden ) {
+			$where[ $position ] = $hidden ? 'p.id NOT IN (' . implode( ',', $hidden ) . ')' : '1 = 1';
+		}
+
 		return [
-			" AND {$column} IN ( SELECT p.id FROM {$wpdb->prefix}ys_ec_products p {$parts['join']} WHERE " . implode( ' AND ', $parts['where'] ) . ' )',
-			$parts['values'],
+			'join'   => $parts['join'],
+			'where'  => 'CASE WHEN ' . implode( ' AND ', $where ) . ' THEN 1 ELSE 0 END = 1',
+			'values' => $parts['values'],
 		];
+	}
+
+	/**
+	 * 跟著分類一起隱藏的商品編號：從設成「連同商品一起隱藏」的分類底下，用核心的條件挑出來。每次請求只查一次。
+	 *
+	 * @param string $browsing 核心「商品沒有跟著分類一起隱藏」的條件，商品編號寫成 p.id。
+	 * @return list<int>|null null＝查詢失敗，主查詢改用核心原本的條件。
+	 */
+	private static function hidden_product_ids( string $browsing ): ?array {
+		global $wpdb;
+
+		if ( ! isset( self::$hidden_product_ids[ $wpdb->prefix ] ) ) {
+			$hiding = \YangSheep\Ecommerce\Models\YSCategory::product_hiding_sql( 'c' );
+			$ids    = $wpdb->get_col(
+				"SELECT p.id FROM (
+					SELECT DISTINCT pc.product_id AS id
+					FROM {$wpdb->prefix}ys_ec_categories c
+					INNER JOIN {$wpdb->prefix}ys_ec_product_categories pc ON pc.category_id = c.id
+					WHERE {$hiding}
+				) p WHERE NOT ( {$browsing} )" // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+			);
+			if ( '' !== $wpdb->last_error ) {
+				return null;
+			}
+			self::$hidden_product_ids[ $wpdb->prefix ] = array_map( 'intval', $ids );
+		}
+		return self::$hidden_product_ids[ $wpdb->prefix ];
 	}
 
 	/**
@@ -547,13 +611,12 @@ final class YSSsSearchService {
 	private static function products_group( string $q, array $cfg ): array {
 		global $wpdb;
 
-		$table = $wpdb->prefix . 'ys_ec_products';
 		$limit = (int) $cfg['limit'];
-		[ $where, $where_args, $order, $order_args ] = self::build_products_where( $q, $cfg );
+		[ $from, $where, $where_args, $order, $order_args ] = self::build_products_where( $q, $cfg );
 
-		$sql  = "SELECT id, title, slug, sku, price, sale_price, image_url
-				FROM {$table}
-				WHERE status = 'publish' AND {$where}
+		$sql  = "SELECT p.id, p.title, p.slug, p.sku, p.price, p.sale_price, p.image_url
+				FROM {$from}
+				WHERE {$where}
 				ORDER BY {$order}
 				LIMIT " . ( $limit + 1 );
 		$rows = $wpdb->get_results( $wpdb->prepare( $sql, array_merge( $where_args, $order_args ) ), ARRAY_A ) ?: []; // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
@@ -588,13 +651,12 @@ final class YSSsSearchService {
 			return $group;
 		}
 
-		$table = $wpdb->prefix . 'ys_ec_products';
-		[ $where, $where_args, $order, $order_args ] = self::build_products_where( $q, $cfg );
+		[ $from, $where, $where_args, $order, $order_args ] = self::build_products_where( $q, $cfg );
 		$offset = ( max( 1, $page ) - 1 ) * max( 1, $per_page );
 
-		$sql  = "SELECT id, title, slug, sku, price, sale_price, image_url
-				FROM {$table}
-				WHERE status = 'publish' AND {$where}
+		$sql  = "SELECT p.id, p.title, p.slug, p.sku, p.price, p.sale_price, p.image_url
+				FROM {$from}
+				WHERE {$where}
 				ORDER BY {$order}
 				LIMIT %d OFFSET %d";
 		$args = array_merge( $where_args, $order_args, [ max( 1, $per_page ), max( 0, $offset ) ] );
@@ -633,10 +695,12 @@ final class YSSsSearchService {
 			$ids          = array_map( static fn( $r ) => (int) $r['id'], $rows );
 			$pivot        = $wpdb->prefix . 'ys_ec_product_categories';
 			$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
-			[ $listing, $listing_args ] = self::listing_condition( 'product_id' );
+			$listing      = self::listing_parts();
+			$products     = $listing ? " INNER JOIN {$wpdb->prefix}ys_ec_products p ON p.id = pc.product_id {$listing['join']}" : '';
+			$listed       = $listing ? " AND {$listing['where']}" : '';
 			$count_rows   = $wpdb->get_results( $wpdb->prepare(
-				"SELECT category_id, COUNT(*) AS c FROM {$pivot} WHERE category_id IN ({$placeholders}){$listing} GROUP BY category_id", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				array_merge( $ids, $listing_args )
+				"SELECT pc.category_id, COUNT(*) AS c FROM {$pivot} pc{$products} WHERE pc.category_id IN ({$placeholders}){$listed} GROUP BY pc.category_id", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				array_merge( $ids, $listing['values'] ?? [] )
 			), ARRAY_A ) ?: [];
 			foreach ( $count_rows as $cr ) {
 				$counts[ (int) $cr['category_id'] ] = (int) $cr['c'];

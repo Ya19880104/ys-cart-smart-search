@@ -186,7 +186,7 @@ $check('C18 update() replaces list fields wholesale (no index leak)',
 // C19：分類商品數批次化（單一 GROUP BY，消除 per-row COUNT 的 N+1）；
 //      商品搜尋維持 CJK-safe 的 LIKE 子字串比對（刻意不用 FULLTEXT — 中文需 ngram、核心亦無此索引）。
 $check('C19 v1.2.1 categories count batched (no per-row COUNT N+1) + products stay CJK-safe LIKE (not FULLTEXT)',
-    str_contains($search, 'GROUP BY category_id')
+    str_contains($search, 'GROUP BY pc.category_id')
     && str_contains($search, 'category_id IN')
     && strpos($search, 'category_id = %d') === false   // 舊 per-row COUNT 已移除
     && strpos($search, 'MATCH(') === false             // 未誤用 FULLTEXT（CJK 不安全）

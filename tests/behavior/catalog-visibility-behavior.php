@@ -52,6 +52,30 @@ ysss_test('a term that only matches unlisted products finds nothing', static fun
     ysss_assert_same(true, ysss_catalog_visibility_probe('ready', 'match')['match'], 'popular term with a listed product');
 });
 
+ysss_test('the popular-term check reads the product table once and stops at the first product', static function (): void {
+    foreach (['ready', 'without-listing'] as $core) {
+        $queries = ysss_catalog_visibility_probe($core, 'match')['product_queries'];
+        ysss_assert_same(1, count($queries), "{$core} queries");
+        ysss_assert_true(str_ends_with($queries[0], ' LIMIT 1') && !str_contains($queries[0], 'ORDER BY'), "{$core} query: {$queries[0]}");
+    }
+});
+
+ysss_test('products hidden with their category are looked up once per request', static function (): void {
+    foreach (['dropdown', 'page', 'match', 'categories', 'categories-page'] as $operation) {
+        ysss_assert_same(1, ysss_catalog_visibility_probe('ready', $operation)['hidden_queries'], $operation);
+        ysss_assert_same(0, ysss_catalog_visibility_probe('without-listing', $operation)['hidden_queries'], "{$operation} without the core rule");
+    }
+});
+
+ysss_test('a failed lookup of hidden products falls back to the core condition instead of listing them', static function (): void {
+    foreach (['dropdown', 'page'] as $operation) {
+        $result = ysss_catalog_visibility_probe('hidden-list-fails', $operation);
+        ysss_assert_same(['Nova'], $result['titles'], "{$operation} products");
+        ysss_assert_same(1, $result['total'], "{$operation} total");
+    }
+    ysss_assert_same(['Nova' => 1, 'Nova coming soon' => 0], ysss_catalog_visibility_probe('hidden-list-fails', 'categories')['categories']);
+});
+
 ysss_test('the category group leaves out hidden categories and counts only listed products', static function (): void {
     foreach (['categories', 'categories-page'] as $operation) {
         $result = ysss_catalog_visibility_probe('ready', $operation);

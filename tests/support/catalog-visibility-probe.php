@@ -5,17 +5,20 @@ declare(strict_types=1);
  * Child-process probe for which products and categories the search lists.
  *
  * The fake core returns the product-list conditions under the alias `p`. The fake database hides the
- * unlisted products only when a query carries those conditions with their values in the right places.
+ * unlisted products only when a query carries those conditions with their values in the right places,
+ * and refuses a product query that reads the product table more than once or looks up categories.
+ * The products hidden together with their category come from one separate query; the core
+ * "hidden-list-fails" answers that query with a database error.
  * Hidden categories work the same way with the condition of the shop sidebar.
  *
  * Usage: php tests/support/catalog-visibility-probe.php <core> <operation> [products]
- *   <core>:      ready | category-rule-only | without-listing
+ *   <core>:      ready | hidden-list-fails | category-rule-only | without-listing
  *   <operation>: dropdown | page | match | categories | categories-page | categories-match
  *   [products]:  "unlisted" leaves only the products the storefront does not list
  */
 
 namespace YangSheep\Ecommerce\Models {
-    if ('ready' === ($argv[1] ?? '')) {
+    if (in_array($argv[1] ?? '', ['ready', 'hidden-list-fails'], true)) {
         final class YSProduct
         {
             /** @var list<mixed> */
@@ -26,25 +29,36 @@ namespace YangSheep\Ecommerce\Models {
             {
                 self::$asked[] = [$filters, $context];
                 return [
-                    'where' => ['p.status = %s', '(p.publish_at IS NULL OR p.publish_at <= %s)', 'NOT ( p.id IN ( 902 ) )'],
+                    'where' => ['p.status = %s', '(p.publish_at IS NULL OR p.publish_at <= %s)', YSCategory::browsable_product_sql('p')],
                     'values' => ['publish', '2026-12-22 12:00:00'],
                     'join' => 'INNER JOIN wp_listing l ON l.product_id = p.id',
                 ];
             }
         }
     }
-    if (in_array($argv[1] ?? '', ['ready', 'category-rule-only'], true)) {
+    if (in_array($argv[1] ?? '', ['ready', 'hidden-list-fails', 'category-rule-only'], true)) {
         final class YSCategory
         {
             public static function listable_sql(string $alias = ''): string
             {
                 return 'is_active = 1 AND is_hidden = 0';
             }
+
+            public static function product_hiding_sql(string $alias = ''): string
+            {
+                return "{$alias}.is_active = 1 AND {$alias}.is_hidden = 1 AND {$alias}.hide_products = 1";
+            }
+
+            public static function browsable_product_sql(string $alias = 'p'): string
+            {
+                return "NOT ( EXISTS ( SELECT 1 FROM wp_ys_ec_product_categories k WHERE k.product_id = {$alias}.id ) )";
+            }
         }
     }
 }
 
 namespace {
+    use YangSheep\Ecommerce\Models\YSCategory;
     use YangSheep\Ecommerce\Models\YSProduct;
     use YangSheep\SmartSearch\Database\YSSsSettings;
     use YangSheep\SmartSearch\Services\YSSsSearchService;
@@ -61,12 +75,26 @@ namespace {
     if ('unlisted' === ($argv[3] ?? '')) {
         unset($titles[900]);
     }
-    define('YSSS_PROBE_LISTING', "IN ( SELECT p.id FROM wp_ys_ec_products p INNER JOIN wp_listing l ON l.product_id = p.id"
-        . " WHERE p.status = 'publish' AND (p.publish_at IS NULL OR p.publish_at <= '2026-12-22 12:00:00') AND NOT ( p.id IN ( 902 ) ) )");
+    $products_from = 'FROM wp_ys_ec_products p';
+    $listing_join = ' INNER JOIN wp_listing l ON l.product_id = p.id';
+    $category_rule = 'ready' === $argv[1] ? 'p.id NOT IN (902)' : (class_exists(YSCategory::class, false) ? YSCategory::browsable_product_sql('p') : '');
+    $listing_where = "CASE WHEN p.status = 'publish' AND (p.publish_at IS NULL OR p.publish_at <= '2026-12-22 12:00:00') AND {$category_rule} THEN 1 ELSE 0 END = 1";
+    $hidden_queries = 0;
+    $GLOBALS['wpdb']->getColHandler = static function (string $sql, YSSsFakeWpdb $database) use ($argv, &$hidden_queries): array {
+        ++$hidden_queries;
+        $expected = 'SELECT p.id FROM ( SELECT DISTINCT pc.product_id AS id FROM wp_ys_ec_categories c'
+            . ' INNER JOIN wp_ys_ec_product_categories pc ON pc.category_id = c.id'
+            . ' WHERE ' . YSCategory::product_hiding_sql('c') . ' ) p WHERE NOT ( ' . YSCategory::browsable_product_sql('p') . ' )';
+        if ($expected !== trim((string) preg_replace('/\s+/', ' ', $sql))) {
+            throw new RuntimeException('Unexpected hidden product query: ' . $sql);
+        }
+        $database->last_error = 'ready' === $argv[1] ? '' : 'simulated read error';
+        return 'ready' === $argv[1] ? ['902'] : [];
+    };
     // Category 1 holds all three products, 2 is hidden and holds the hidden one, 3 holds the one not on sale yet.
     $category_rows = [1 => 'Nova', 2 => 'Nova hidden', 3 => 'Nova coming soon'];
     $count_queries = [];
-    $category_answer = static function (string $sql) use ($category_rows, &$count_queries): array {
+    $category_answer = static function (string $sql) use ($category_rows, $listing_join, $listing_where, &$count_queries): array {
         $sql = (string) preg_replace('/\s+/', ' ', $sql);
         if (str_contains($sql, 'FROM wp_ys_ec_categories')) {
             if (!str_contains($sql, "WHERE is_active = 1 AND ") || !str_contains($sql, "name LIKE '%nova%'")) {
@@ -77,27 +105,37 @@ namespace {
                 : $category_rows;
             return array_map(static fn (int $id, string $name): array => ['id' => (string) $id, 'name' => $name, 'slug' => "nova-c{$id}"], array_keys($rows), $rows);
         }
-        if (1 !== preg_match('/FROM wp_ys_ec_product_categories WHERE category_id IN \(([\d,]+)\)(.*?) GROUP BY category_id$/', $sql, $match)) {
+        if (1 !== preg_match('/FROM wp_ys_ec_product_categories pc(.*?) WHERE pc\.category_id IN \(([\d,]+)\)(.*?) GROUP BY pc\.category_id$/', $sql, $match)) {
             return [];
         }
-        $count_queries[] = $match[1];
-        $counts = ' AND product_id ' . YSSS_PROBE_LISTING === $match[2] ? [1 => 1] : [1 => 3, 2 => 1, 3 => 1];
+        $count_queries[] = $match[2];
+        $listed = " INNER JOIN wp_ys_ec_products p ON p.id = pc.product_id{$listing_join} AND {$listing_where}" === $match[1] . $match[3];
+        if (!$listed && '' !== $match[1] . $match[3]) {
+            throw new RuntimeException('Unexpected category count query: ' . $sql);
+        }
+        $counts = $listed ? [1 => 1] : [1 => 3, 2 => 1, 3 => 1];
         $rows = [];
-        foreach (array_intersect_key($counts, array_flip(explode(',', $match[1]))) as $id => $count) {
+        foreach (array_intersect_key($counts, array_flip(explode(',', $match[2]))) as $id => $count) {
             $rows[] = ['category_id' => (string) $id, 'c' => (string) $count];
         }
         return $rows;
     };
     // What the database answers: every search condition has to be there, and the product-list conditions decide who is left.
-    $listed = static function (string $sql) use ($titles): array {
-        $search = "( title LIKE '%nova%' OR sku LIKE '%nova%' OR slug LIKE '%nova%' ) AND slug NOT IN ('old-nova') AND id NOT IN (55)";
-        if (!str_contains($sql, "WHERE status = 'publish' AND " . $search)) {
+    $product_queries = [];
+    $listed = static function (string $sql) use ($titles, $products_from, $listing_join, $listing_where, &$product_queries): array {
+        $sql = trim((string) preg_replace('/\s+/', ' ', $sql));
+        $product_queries[] = $sql;
+        $search = "WHERE p.status = 'publish' AND ( p.title LIKE '%nova%' OR p.sku LIKE '%nova%' OR p.slug LIKE '%nova%' ) AND p.slug NOT IN ('old-nova') AND p.id NOT IN (55)";
+        if (1 !== substr_count($sql, 'wp_ys_ec_products') || !str_contains($sql, $search)) {
             throw new RuntimeException('Unexpected product query: ' . $sql);
         }
-        $listing = 'id ' . YSSS_PROBE_LISTING;
-        return str_contains((string) preg_replace('/\s+/', ' ', $sql), $search . ' AND ' . $listing)
-            ? array_intersect_key($titles, [900 => true])
-            : $titles;
+        if (str_contains($sql, "{$products_from}{$listing_join} {$search} AND {$listing_where}")) {
+            return array_intersect_key($titles, [900 => true]);
+        }
+        if (!str_contains($sql, "{$products_from} {$search}")) {
+            throw new RuntimeException('Unexpected product source: ' . $sql);
+        }
+        return $titles;
     };
     $GLOBALS['wpdb']->getVarHandler = static fn (string $sql): int => str_contains($sql, 'COUNT(*)') ? count($listed($sql)) : 0;
     $GLOBALS['wpdb']->getResultsHandler = static function (string $sql) use ($listed, $category_answer, $categories): array {
@@ -115,7 +153,7 @@ namespace {
     };
 
     if (str_ends_with($argv[2], 'match')) {
-        $result = ['match' => YSSsSearchService::has_product_match('nova'), 'count_queries' => $count_queries];
+        $result = ['match' => YSSsSearchService::has_product_match('nova'), 'count_queries' => $count_queries, 'product_queries' => $product_queries];
     } elseif ($categories) {
         $found = 'categories-page' === $argv[2] ? YSSsSearchService::search_page('nova') : YSSsSearchService::search('nova');
         $result = [
@@ -129,6 +167,7 @@ namespace {
             'total' => $found['products_total'],
         ];
     }
+    $result['hidden_queries'] = $hidden_queries;
     $result['asked'] = class_exists(YSProduct::class, false) ? YSProduct::$asked : [];
     echo json_encode($result, JSON_THROW_ON_ERROR);
 }

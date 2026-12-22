@@ -163,6 +163,9 @@ final class YSSsFakeWpdb
     /** @var list<array<int,mixed>> */
     public array $columnSets = [];
 
+    /** @var null|Closure(string,self):array */
+    public ?Closure $getColHandler = null;
+
     public bool $respectColumnLimit = false;
 
     public function prepare(string $query, mixed ...$args): string
@@ -258,6 +261,9 @@ final class YSSsFakeWpdb
     public function get_col(string $query): array
     {
         $this->queries[] = $query;
+        if (null !== $this->getColHandler) {
+            return (array) ($this->getColHandler)($query, $this);
+        }
         $rows = [] === $this->columnSets ? [] : (array) array_shift($this->columnSets);
         if ($this->respectColumnLimit && preg_match('/\bLIMIT\s+(\d+)/i', $query, $match)) {
             $rows = array_slice($rows, 0, (int) $match[1]);
@@ -814,6 +820,13 @@ if (!function_exists('apply_filters')) {
             $value = ($entry['callback'])(...$callArgs);
         }
         return $value;
+    }
+}
+
+if (!function_exists('has_filter')) {
+    function has_filter(string $tag): bool
+    {
+        return [] !== (YSSsWpFake::$filters[$tag] ?? []);
     }
 }
 

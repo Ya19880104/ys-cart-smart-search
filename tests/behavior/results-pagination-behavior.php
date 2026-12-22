@@ -93,7 +93,7 @@ function ysss_pagination_fixture(
         return 0;
     };
     $db->getResultsHandler = static function (string $sql, mixed $output) use ($productTotal, $categoryRows): array {
-        if (preg_match('/SELECT\s+id,\s*title,\s*slug,\s*sku,\s*price,\s*sale_price,\s*image_url\s+FROM\s+wp_ys_ec_products/is', $sql)) {
+        if (preg_match('/SELECT\s+p\.id,\s*p\.title,\s*p\.slug,\s*p\.sku,\s*p\.price,\s*p\.sale_price,\s*p\.image_url\s+FROM\s+wp_ys_ec_products/is', $sql)) {
             $limit = 24;
             $offset = 0;
             if (preg_match('/LIMIT\s+(\d+)\s+OFFSET\s+(\d+)/i', $sql, $match)) {
@@ -133,7 +133,7 @@ function ysss_pagination_row_sql(YSSsFakeWpdb $db): array
 {
     return array_values(array_filter(
         $db->queries,
-        static fn(string $sql): bool => 1 === preg_match('/SELECT\s+id,\s*title,\s*slug,\s*sku,\s*price,\s*sale_price,\s*image_url\s+FROM\s+wp_ys_ec_products/is', $sql)
+        static fn(string $sql): bool => 1 === preg_match('/SELECT\s+p\.id,\s*p\.title,\s*p\.slug,\s*p\.sku,\s*p\.price,\s*p\.sale_price,\s*p\.image_url\s+FROM\s+wp_ys_ec_products/is', $sql)
     ));
 }
 
@@ -159,7 +159,7 @@ function ysss_pagination_cache_key(string $norm, int $page, array $settings): st
 
 function ysss_pagination_product_where(string $sql): string
 {
-    if (1 !== preg_match("/WHERE\s+status\s*=\s*'publish'\s+AND\s+(.+?)(?:\s+ORDER\s+BY|\s*$)/is", $sql, $match)) {
+    if (1 !== preg_match("/WHERE\s+p\.status\s*=\s*'publish'\s+AND\s+(.+?)(?:\s+ORDER\s+BY|\s*$)/is", $sql, $match)) {
         throw new RuntimeException('Could not extract product WHERE clause');
     }
     return trim((string) preg_replace('/\s+/', ' ', $match[1]));
