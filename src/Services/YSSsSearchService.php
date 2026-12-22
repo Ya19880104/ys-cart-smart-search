@@ -21,7 +21,10 @@ defined( 'ABSPATH' ) || exit;
 
 final class YSSsSearchService {
 
-	/** @var array<string,list<int>> 這次請求已查過的「連同分類一起隱藏的商品」，依資料表前綴分開。 */
+	/** 隱藏商品的編號清單最多這麼多筆；再多，查詢可能長過資料庫單句的上限，變成什麼都找不到。 */
+	private const HIDDEN_LIST_LIMIT = 50000;
+
+	/** @var array<string,list<int>|null> 這次請求已查過的「連同分類一起隱藏的商品」，依資料表前綴分開；null＝不用清單。 */
 	private static array $hidden_product_ids = [];
 
 	/**
@@ -557,12 +560,12 @@ final class YSSsSearchService {
 	 * 跟著分類一起隱藏的商品編號：從設成「連同商品一起隱藏」的分類底下，用核心的條件挑出來。每次請求只查一次。
 	 *
 	 * @param string $browsing 核心「商品沒有跟著分類一起隱藏」的條件，商品編號寫成 p.id。
-	 * @return list<int>|null null＝查詢失敗，主查詢改用核心原本的條件。
+	 * @return list<int>|null null＝查詢失敗或筆數超過上限，主查詢改用核心原本的條件（比較慢，結果一樣）。
 	 */
 	private static function hidden_product_ids( string $browsing ): ?array {
 		global $wpdb;
 
-		if ( ! isset( self::$hidden_product_ids[ $wpdb->prefix ] ) ) {
+		if ( ! array_key_exists( $wpdb->prefix, self::$hidden_product_ids ) ) {
 			$hiding = \YangSheep\Ecommerce\Models\YSCategory::product_hiding_sql( 'c' );
 			$ids    = $wpdb->get_col(
 				"SELECT p.id FROM (
@@ -570,12 +573,10 @@ final class YSSsSearchService {
 					FROM {$wpdb->prefix}ys_ec_categories c
 					INNER JOIN {$wpdb->prefix}ys_ec_product_categories pc ON pc.category_id = c.id
 					WHERE {$hiding}
-				) p WHERE NOT ( {$browsing} )" // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				) p WHERE NOT ( {$browsing} ) LIMIT " . ( self::HIDDEN_LIST_LIMIT + 1 ) // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 			);
-			if ( '' !== $wpdb->last_error ) {
-				return null;
-			}
-			self::$hidden_product_ids[ $wpdb->prefix ] = array_map( 'intval', $ids );
+			$usable = '' === $wpdb->last_error && count( $ids ) <= self::HIDDEN_LIST_LIMIT;
+			self::$hidden_product_ids[ $wpdb->prefix ] = $usable ? array_map( 'intval', $ids ) : null;
 		}
 		return self::$hidden_product_ids[ $wpdb->prefix ];
 	}

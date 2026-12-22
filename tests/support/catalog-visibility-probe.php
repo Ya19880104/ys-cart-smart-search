@@ -8,17 +8,18 @@ declare(strict_types=1);
  * unlisted products only when a query carries those conditions with their values in the right places,
  * and refuses a product query that reads the product table more than once or looks up categories.
  * The products hidden together with their category come from one separate query; the core
- * "hidden-list-fails" answers that query with a database error.
+ * "hidden-list-fails" answers that query with a database error, "hidden-list-full" with exactly
+ * 50,000 products and "hidden-list-over" with one more.
  * Hidden categories work the same way with the condition of the shop sidebar.
  *
  * Usage: php tests/support/catalog-visibility-probe.php <core> <operation> [products]
- *   <core>:      ready | hidden-list-fails | category-rule-only | without-listing
- *   <operation>: dropdown | page | match | categories | categories-page | categories-match
+ *   <core>:      ready | hidden-list-fails | hidden-list-full | hidden-list-over | category-rule-only | without-listing
+ *   <operation>: dropdown | page | match | categories | categories-page | categories-match | two-sites
  *   [products]:  "unlisted" leaves only the products the storefront does not list
  */
 
 namespace YangSheep\Ecommerce\Models {
-    if (in_array($argv[1] ?? '', ['ready', 'hidden-list-fails'], true)) {
+    if (in_array($argv[1] ?? '', ['ready', 'hidden-list-fails', 'hidden-list-full', 'hidden-list-over'], true)) {
         final class YSProduct
         {
             /** @var list<mixed> */
@@ -36,7 +37,7 @@ namespace YangSheep\Ecommerce\Models {
             }
         }
     }
-    if (in_array($argv[1] ?? '', ['ready', 'hidden-list-fails', 'category-rule-only'], true)) {
+    if ('without-listing' !== ($argv[1] ?? '')) {
         final class YSCategory
         {
             public static function listable_sql(string $alias = ''): string
@@ -77,19 +78,23 @@ namespace {
     }
     $products_from = 'FROM wp_ys_ec_products p';
     $listing_join = ' INNER JOIN wp_listing l ON l.product_id = p.id';
-    $category_rule = 'ready' === $argv[1] ? 'p.id NOT IN (902)' : (class_exists(YSCategory::class, false) ? YSCategory::browsable_product_sql('p') : '');
+    $hidden_ids = range(902, ['hidden-list-full' => 50901, 'hidden-list-over' => 50902][$argv[1]] ?? 902);
+    $hidden_list = 'p.id NOT IN (' . implode(',', $hidden_ids) . ')';
+    $category_rule = in_array($argv[1], ['ready', 'hidden-list-full'], true) ? $hidden_list : (class_exists(YSCategory::class, false) ? YSCategory::browsable_product_sql('p') : '');
     $listing_where = "CASE WHEN p.status = 'publish' AND (p.publish_at IS NULL OR p.publish_at <= '2026-12-22 12:00:00') AND {$category_rule} THEN 1 ELSE 0 END = 1";
     $hidden_queries = 0;
-    $GLOBALS['wpdb']->getColHandler = static function (string $sql, YSSsFakeWpdb $database) use ($argv, &$hidden_queries): array {
+    $GLOBALS['wpdb']->getColHandler = static function (string $sql, YSSsFakeWpdb $database) use ($argv, &$hidden_ids, &$hidden_queries): array {
         ++$hidden_queries;
+        $sql = str_replace('wp_2_', 'wp_', $sql);
         $expected = 'SELECT p.id FROM ( SELECT DISTINCT pc.product_id AS id FROM wp_ys_ec_categories c'
             . ' INNER JOIN wp_ys_ec_product_categories pc ON pc.category_id = c.id'
-            . ' WHERE ' . YSCategory::product_hiding_sql('c') . ' ) p WHERE NOT ( ' . YSCategory::browsable_product_sql('p') . ' )';
+            . ' WHERE ' . YSCategory::product_hiding_sql('c') . ' ) p WHERE NOT ( ' . YSCategory::browsable_product_sql('p') . ' ) LIMIT 50001';
         if ($expected !== trim((string) preg_replace('/\s+/', ' ', $sql))) {
             throw new RuntimeException('Unexpected hidden product query: ' . $sql);
         }
-        $database->last_error = 'ready' === $argv[1] ? '' : 'simulated read error';
-        return 'ready' === $argv[1] ? ['902'] : [];
+        $fails = 'hidden-list-fails' === $argv[1];
+        $database->last_error = $fails ? 'simulated read error' : '';
+        return $fails ? [] : array_map('strval', $hidden_ids);
     };
     // Category 1 holds all three products, 2 is hidden and holds the hidden one, 3 holds the one not on sale yet.
     $category_rows = [1 => 'Nova', 2 => 'Nova hidden', 3 => 'Nova coming soon'];
@@ -122,7 +127,7 @@ namespace {
     };
     // What the database answers: every search condition has to be there, and the product-list conditions decide who is left.
     $product_queries = [];
-    $listed = static function (string $sql) use ($titles, $products_from, $listing_join, $listing_where, &$product_queries): array {
+    $listed = static function (string $sql) use ($titles, $products_from, $listing_join, &$listing_where, &$hidden_ids, &$product_queries): array {
         $sql = trim((string) preg_replace('/\s+/', ' ', $sql));
         $product_queries[] = $sql;
         $search = "WHERE p.status = 'publish' AND ( p.title LIKE '%nova%' OR p.sku LIKE '%nova%' OR p.slug LIKE '%nova%' ) AND p.slug NOT IN ('old-nova') AND p.id NOT IN (55)";
@@ -130,7 +135,7 @@ namespace {
             throw new RuntimeException('Unexpected product query: ' . $sql);
         }
         if (str_contains($sql, "{$products_from}{$listing_join} {$search} AND {$listing_where}")) {
-            return array_intersect_key($titles, [900 => true]);
+            return array_diff_key($titles, [901 => true], array_flip($hidden_ids));
         }
         if (!str_contains($sql, "{$products_from} {$search}")) {
             throw new RuntimeException('Unexpected product source: ' . $sql);
@@ -139,6 +144,7 @@ namespace {
     };
     $GLOBALS['wpdb']->getVarHandler = static fn (string $sql): int => str_contains($sql, 'COUNT(*)') ? count($listed($sql)) : 0;
     $GLOBALS['wpdb']->getResultsHandler = static function (string $sql) use ($listed, $category_answer, $categories): array {
+        $sql = str_replace('wp_2_', 'wp_', $sql);
         if ($categories) {
             return $category_answer($sql);
         }
@@ -166,6 +172,13 @@ namespace {
             'titles' => array_column($found['groups'][0]['items'] ?? [], 'title'),
             'total' => $found['products_total'],
         ];
+        if ('two-sites' === $argv[2]) {
+            // The second site of the network hides no product.
+            $GLOBALS['wpdb']->prefix = 'wp_2_';
+            $hidden_ids = [];
+            $listing_where = str_replace($hidden_list, '1 = 1', $listing_where);
+            $result['second_site'] = array_column(YSSsSearchService::search('nova')['groups'][0]['items'] ?? [], 'title');
+        }
     }
     $result['hidden_queries'] = $hidden_queries;
     $result['asked'] = class_exists(YSProduct::class, false) ? YSProduct::$asked : [];

@@ -76,6 +76,21 @@ ysss_test('a failed lookup of hidden products falls back to the core condition i
     ysss_assert_same(['Nova' => 1, 'Nova coming soon' => 0], ysss_catalog_visibility_probe('hidden-list-fails', 'categories')['categories']);
 });
 
+foreach (['hidden-list-full' => 'exactly 50,000 hidden products are left out by number', 'hidden-list-over' => 'more than 50,000 hidden products are left out by the core condition'] as $core => $name) {
+    ysss_test("{$name}, with the same products listed", static function () use ($core): void {
+        foreach (['dropdown', 'page'] as $operation) {
+            $result = ysss_catalog_visibility_probe($core, $operation);
+            ysss_assert_same([['Nova'], 1, 1], [$result['titles'], $result['total'], $result['hidden_queries']], $operation);
+        }
+        ysss_assert_same(['Nova' => 1, 'Nova coming soon' => 0], ysss_catalog_visibility_probe($core, 'categories')['categories']);
+    });
+}
+
+ysss_test('each site has its own hidden products, and a site without any lists the rest', static function (): void {
+    $result = ysss_catalog_visibility_probe('ready', 'two-sites');
+    ysss_assert_same([['Nova'], ['Nova', 'Nova in a hidden category'], 2], [$result['titles'], $result['second_site'], $result['hidden_queries']]);
+});
+
 ysss_test('the category group leaves out hidden categories and counts only listed products', static function (): void {
     foreach (['categories', 'categories-page'] as $operation) {
         $result = ysss_catalog_visibility_probe('ready', $operation);
