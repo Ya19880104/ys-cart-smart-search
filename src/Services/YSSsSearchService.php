@@ -477,7 +477,7 @@ final class YSSsSearchService {
 			$where_args = array_merge( $where_args, array_map( 'intval', $excl_ids ) );
 		}
 
-		[ $listing, $listing_args ] = self::listing_condition();
+		[ $listing, $listing_args ] = self::listing_condition( 'id' );
 		$where                     .= $listing;
 		$where_args                 = array_merge( $where_args, $listing_args );
 
@@ -496,9 +496,10 @@ final class YSSsSearchService {
 	 * 只列出 YS CART 商品列表會列出的商品：還沒到上架時間、已過下架時間，或跟著分類一起隱藏的商品不出現在搜尋。
 	 * 判斷直接用核心商品列表那一支；核心沒有這支時不加條件。
 	 *
+	 * @param string $column 查詢裡放商品 ID 的欄位。
 	 * @return array{0:string,1:array<int,mixed>} [接在 WHERE 後面的條件, 條件的值]
 	 */
-	private static function listing_condition(): array {
+	private static function listing_condition( string $column ): array {
 		if ( ! method_exists( '\YangSheep\Ecommerce\Models\YSProduct', 'frontend_catalog_parts' ) ) {
 			return [ '', [] ];
 		}
@@ -509,7 +510,7 @@ final class YSSsSearchService {
 			[ 'status' => 'unscoped' ]
 		);
 		return [
-			" AND id IN ( SELECT p.id FROM {$wpdb->prefix}ys_ec_products p {$parts['join']} WHERE " . implode( ' AND ', $parts['where'] ) . ' )',
+			" AND {$column} IN ( SELECT p.id FROM {$wpdb->prefix}ys_ec_products p {$parts['join']} WHERE " . implode( ' AND ', $parts['where'] ) . ' )',
 			$parts['values'],
 		];
 	}
@@ -603,6 +604,8 @@ final class YSSsSearchService {
 	}
 
 	/**
+	 * 列出的分類跟商店側欄的分類清單同一支核心判斷（隱藏的不列出）；核心沒有這支時只看有沒有啟用。
+	 *
 	 * @param array<string,mixed> $cfg
 	 * @return array<string,mixed>
 	 */
@@ -613,21 +616,26 @@ final class YSSsSearchService {
 		$like  = '%' . $wpdb->esc_like( $q ) . '%';
 		$limit = (int) $cfg['limit'];
 
+		$listable = method_exists( '\YangSheep\Ecommerce\Models\YSCategory', 'listable_sql' )
+			? \YangSheep\Ecommerce\Models\YSCategory::listable_sql()
+			: 'is_active = 1';
+
 		$rows = $wpdb->get_results( $wpdb->prepare(
-			"SELECT id, name, slug FROM {$table} WHERE is_active = 1 AND name LIKE %s ORDER BY id ASC LIMIT {$limit}",
+			"SELECT id, name, slug FROM {$table} WHERE {$listable} AND name LIKE %s ORDER BY id ASC LIMIT {$limit}",
 			$like
 		), ARRAY_A ) ?: [];
 
-		// 商品數（可選）：以單一 GROUP BY 批次取得，取代每列一次 COUNT 的 N+1 查詢。
+		// 商品數（可選）：只算商品列表會列出的商品，以單一 GROUP BY 批次取得，取代每列一次 COUNT 的 N+1 查詢。
 		// 沒有對應商品的分類不會出現在結果中，於下方以 `?? 0` 補回（與舊行為一致）。
 		$counts = [];
 		if ( ! empty( $cfg['show_count'] ) && $rows ) {
 			$ids          = array_map( static fn( $r ) => (int) $r['id'], $rows );
 			$pivot        = $wpdb->prefix . 'ys_ec_product_categories';
 			$placeholders = implode( ',', array_fill( 0, count( $ids ), '%d' ) );
+			[ $listing, $listing_args ] = self::listing_condition( 'product_id' );
 			$count_rows   = $wpdb->get_results( $wpdb->prepare(
-				"SELECT category_id, COUNT(*) AS c FROM {$pivot} WHERE category_id IN ({$placeholders}) GROUP BY category_id", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-				$ids
+				"SELECT category_id, COUNT(*) AS c FROM {$pivot} WHERE category_id IN ({$placeholders}){$listing} GROUP BY category_id", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				array_merge( $ids, $listing_args )
 			), ARRAY_A ) ?: [];
 			foreach ( $count_rows as $cr ) {
 				$counts[ (int) $cr['category_id'] ] = (int) $cr['c'];

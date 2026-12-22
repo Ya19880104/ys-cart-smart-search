@@ -5,6 +5,9 @@ declare(strict_types=1);
  * The search lists the same products as the YS CART product list: products before their on-sale time
  * and products hidden together with their category stay out of the dropdown, the results page, its
  * count, and the check that decides whether a popular term is still worth showing.
+ *
+ * The category group lists the same categories as the shop sidebar, and its numbers count only the
+ * products the product list shows. One query counts every category.
  */
 
 /** @return array<string,mixed> */
@@ -47,6 +50,29 @@ ysss_test('a term that only matches unlisted products finds nothing', static fun
     }
     ysss_assert_same(false, ysss_catalog_visibility_probe('ready', 'match', 'unlisted')['match'], 'popular term');
     ysss_assert_same(true, ysss_catalog_visibility_probe('ready', 'match')['match'], 'popular term with a listed product');
+});
+
+ysss_test('the category group leaves out hidden categories and counts only listed products', static function (): void {
+    foreach (['categories', 'categories-page'] as $operation) {
+        $result = ysss_catalog_visibility_probe('ready', $operation);
+        ysss_assert_same(['Nova' => 1, 'Nova coming soon' => 0], $result['categories'], $operation);
+        ysss_assert_same(['1,3'], $result['count_queries'], "{$operation} count queries");
+        foreach ($result['asked'] as $asked) {
+            ysss_assert_same([['status' => 'publish', 'visibility' => 'frontend'], ['status' => 'unscoped']], $asked, "{$operation} listing rule");
+        }
+    }
+});
+
+ysss_test('the category group follows each core rule only when the core has it', static function (): void {
+    $all = ['Nova' => 3, 'Nova hidden' => 1, 'Nova coming soon' => 1];
+    foreach (['categories', 'categories-page'] as $operation) {
+        ysss_assert_same($all, ysss_catalog_visibility_probe('without-listing', $operation)['categories'], $operation);
+        ysss_assert_same(
+            array_diff_key($all, ['Nova hidden' => true]),
+            ysss_catalog_visibility_probe('category-rule-only', $operation)['categories'],
+            "{$operation} with the category rule only"
+        );
+    }
 });
 
 ysss_test('a core without the product-list rule keeps the previous results', static function (): void {
