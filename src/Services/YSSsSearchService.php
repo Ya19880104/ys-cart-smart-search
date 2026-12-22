@@ -477,6 +477,10 @@ final class YSSsSearchService {
 			$where_args = array_merge( $where_args, array_map( 'intval', $excl_ids ) );
 		}
 
+		[ $listing, $listing_args ] = self::listing_condition();
+		$where                     .= $listing;
+		$where_args                 = array_merge( $where_args, $listing_args );
+
 		// 相關性：含「名稱」欄位時用標題前綴(0) > 標題含(1) > 其他(2)；否則 id DESC。
 		$order      = 'id DESC';
 		$order_args = [];
@@ -486,6 +490,28 @@ final class YSSsSearchService {
 		}
 
 		return [ $where, $where_args, $order, $order_args, $search_name ];
+	}
+
+	/**
+	 * 只列出 YS CART 商品列表會列出的商品：還沒到上架時間、已過下架時間，或跟著分類一起隱藏的商品不出現在搜尋。
+	 * 判斷直接用核心商品列表那一支；核心沒有這支時不加條件。
+	 *
+	 * @return array{0:string,1:array<int,mixed>} [接在 WHERE 後面的條件, 條件的值]
+	 */
+	private static function listing_condition(): array {
+		if ( ! method_exists( '\YangSheep\Ecommerce\Models\YSProduct', 'frontend_catalog_parts' ) ) {
+			return [ '', [] ];
+		}
+
+		global $wpdb;
+		$parts = \YangSheep\Ecommerce\Models\YSProduct::frontend_catalog_parts(
+			[ 'status' => 'publish', 'visibility' => 'frontend' ],
+			[ 'status' => 'unscoped' ]
+		);
+		return [
+			" AND id IN ( SELECT p.id FROM {$wpdb->prefix}ys_ec_products p {$parts['join']} WHERE " . implode( ' AND ', $parts['where'] ) . ' )',
+			$parts['values'],
+		];
 	}
 
 	/**

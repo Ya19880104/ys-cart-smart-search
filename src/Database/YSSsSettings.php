@@ -104,8 +104,8 @@ final class YSSsSettings {
 		$out['takeover']            = ! empty( $raw['takeover'] );
 		$out['recent_enabled']      = array_key_exists( 'recent_enabled', $raw ) ? ! empty( $raw['recent_enabled'] ) : $d['recent_enabled'];
 		$out['suggest_count']       = max( 0, min( 20, (int) ( $raw['suggest_count'] ?? $d['suggest_count'] ) ) );
-		$out['suggest_window_days'] = in_array( (int) ( $raw['suggest_window_days'] ?? 30 ), [ 7, 30, 90 ], true )
-			? (int) $raw['suggest_window_days'] : 30;
+		$window                     = (int) ( $raw['suggest_window_days'] ?? $d['suggest_window_days'] );
+		$out['suggest_window_days'] = in_array( $window, [ 7, 30, 90 ], true ) ? $window : $d['suggest_window_days'];
 		$out['retention_days']      = (int) ( $raw['retention_days'] ?? $d['retention_days'] );
 		if ( 0 !== $out['retention_days'] ) {
 			$out['retention_days'] = max( 7, min( 3650, $out['retention_days'] ) );

@@ -74,7 +74,7 @@ namespace {
         'estimated_price' => $estimated,
         'display_price_range' => null === $range ? null : ['min' => $range[0], 'max' => $range[1]],
     ];
-    // id => [[price, sale_price] of the product row, what the core catalog answers (null = not listed)]
+    // id => [[price, sale_price] of the product row, what the core catalog answers (null = nothing)]
     $products = [
         1 => [['1000.00', '800.00'], $core('$1,000')],                                         // sale has not started, or is over
         2 => [['1000.00', '800.00'], $core('$800')],                                           // on sale now
@@ -83,7 +83,7 @@ namespace {
         5 => [['999.00', null], $core('$250', null, [250.0, 250.0], 'variable')],              // options at one price
         6 => [['0.00', null], $core('', null, null, 'variable')],                              // options without a price
         7 => [[null, null], $core('$1,280 起', null, null, 'kit')],                             // combo product
-        8 => [['500.00', '400.00'], null],                                                     // not listed by the storefront
+        8 => [['500.00', '400.00'], null],                                                     // missing from the core answer
         9 => [['0.00', null], $core('')],                                                      // free product
         10 => [['1000.00', null], $core('$1,000', 0.0)],                                       // discounted to zero
         11 => [['100.00', '120.00'], $core('$120')],                                           // sale price above the regular price
